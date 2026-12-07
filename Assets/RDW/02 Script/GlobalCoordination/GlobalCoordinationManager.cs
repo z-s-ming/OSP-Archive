@@ -5,8 +5,6 @@ using System.IO;
 using UnityEngine;
 using Random = UnityEngine.Random;
 using UnityEngine.UI;
-using _GCM.PartitionUpdate;
-using RDW.Coordination.LocalSafeTarget;
 namespace _GCM
 {
     public class GlobalCoordinationManager : MonoBehaviour
@@ -142,43 +140,26 @@ namespace _GCM
         [SerializeField] private GameObject prefab_VoronoiSeedPoint;
         [SerializeField] private GameObject S2C_CenterPointerObject_Prefab;
         public List<Material> PartitionedSpaceMaterials = new List<Material>();
+        [Tooltip("Draw the Voronoi cells as runtime transparent meshes so Game View and Movie Recorder capture them.")]
+        [SerializeField] private bool enableRuntimePartitionOverlay = true;
+        [Tooltip("Show a screen-space prompt when an active user reset is triggered or starts executing.")]
+        [SerializeField] private bool enableProactiveResetPrompt = true;
+        [SerializeField] private float proactiveResetPromptDurationSeconds = 2.0f;
+        [Tooltip("When enabled, the prompt follows the existing debug-mode switch. Leave disabled for recording demos.")]
+        [SerializeField] private bool proactiveResetPromptRequiresDebugMode = false;
 
         private PartitionVisualizer partitionVisualizer;
         #endregion
 
         #region Module Runtime
         private VelocityPredictor velocityPredictor;
-        private PredictionEvaluator predictionEvaluator;
-        private string predictionExperimentFolderPath = string.Empty;
         private int simulationFrameIndex = 0;
-        private float simulationElapsedTime = 0f;
 
-        private PredictiveOccupancyBuilder predictiveOccupancyBuilder;
-        private PredictionUncertaintyModel predictiveUncertaintyModel;
-        private PredictedOccupancyFrame latestPredictedOccupancyFrame;
-        private PredictionHorizonSelector horizonSelector;
-        private PredictiveOccupancyVisualizer predictiveOccupancyVisualizer;
-
-        private PartitionRiskEvaluator partitionRiskEvaluator;
-        private PartitionRiskLogger partitionRiskLogger;
-        private PartitionRiskVisualizer partitionRiskVisualizer;
-        private PartitionRiskFrame latestPartitionRiskFrame;
-
-        private PartitionUpdateTriggerEvaluator partitionUpdateTriggerEvaluator;
-        private RiskDrivenSeedUpdater riskDrivenSeedUpdater;
-        private PartitionUpdateAcceptancePolicy partitionUpdateAcceptancePolicy;
-        private PartitionUpdateCoordinator partitionUpdateCoordinator;
-        private PartitionUpdateLogger partitionUpdateLogger;
-        private PartitionUpdateVisualizer partitionUpdateVisualizer;
-        private RiskDrivenSeedUpdateState[] partitionUpdateStates;
-        private readonly List<PartitionUpdateAttempt> latestPartitionUpdateAttempts = new List<PartitionUpdateAttempt>();
-
-        private LocalSafeTargetSelector localSafeTargetSelector;
-        private Dictionary<int, LocalTargetResult> latestLocalTargets = new Dictionary<int, LocalTargetResult>();
-        private string localTargetExperimentFolderPath = string.Empty;
-        private RDW.Coordination.Visualization.LocalSafeTargetVisualizer localSafeTargetVisualizer;
         private GUIStyle resetActionCounterPanelStyle;
         private GUIStyle resetActionCounterTextStyle;
+        private GUIStyle proactiveResetPromptPanelStyle;
+        private GUIStyle proactiveResetPromptTextStyle;
+        private Material runtimePartitionGlMaterial;
         private readonly Rect resetActionCounterPanelRect = new Rect(12f, 12f, 420f, 138f);
         private RDWSimulationManager.ResetActionDebugStats previousResetActionDebugStats;
         private bool hasPreviousResetActionDebugStats = false;
@@ -187,9 +168,16 @@ namespace _GCM
         private float singleCounterLastChangedTime = float.NegativeInfinity;
         private float doubleCounterLastChangedTime = float.NegativeInfinity;
         private float wallCounterLastChangedTime = float.NegativeInfinity;
+        private string proactiveResetSignalText = string.Empty;
+        private Color proactiveResetSignalColor = new Color(0.98f, 0.55f, 0.12f, 1f);
+        private float proactiveResetSignalUntilTime = float.NegativeInfinity;
+        private string proactiveResetExecutionText = string.Empty;
+        private Color proactiveResetExecutionColor = new Color(1f, 0.20f, 0.16f, 1f);
+        private float proactiveResetExecutionUntilTime = float.NegativeInfinity;
         private readonly PerUserProactiveResetCooldown proactiveResetCooldown = new PerUserProactiveResetCooldown();
         private ProactiveResetPipeline proactiveResetPipeline;
         private ProactiveResetIntentDispatcher proactiveResetIntentDispatcher;
+        private ProactiveRuntimeBenchmarkRecorder proactiveRuntimeBenchmarkRecorder;
         #endregion
 
         #region UI References
@@ -212,11 +200,6 @@ namespace _GCM
         {
             if (moduleConfig == null) moduleConfig = new GlobalCoordinationModuleConfig();
             if (moduleConfig.Velocity == null) moduleConfig.Velocity = new VelocityModuleConfig();
-            if (moduleConfig.Prediction == null) moduleConfig.Prediction = new PredictionModuleConfig();
-            if (moduleConfig.PredictiveOccupancy == null) moduleConfig.PredictiveOccupancy = new PredictiveOccupancyModuleConfig();
-            if (moduleConfig.PartitionRisk == null) moduleConfig.PartitionRisk = new PartitionRiskModuleConfig();
-            if (moduleConfig.PartitionUpdate == null) moduleConfig.PartitionUpdate = new PartitionUpdateModuleConfig();
-            if (moduleConfig.LocalSafeTarget == null) moduleConfig.LocalSafeTarget = new LocalSafeTargetModuleConfig();
         }
 
         private void Awake()
@@ -227,6 +210,16 @@ namespace _GCM
             proactiveResetIntentDispatcher = new ProactiveResetIntentDispatcher(proactiveResetCooldown);
 
             //Academy.Instance.AutomaticSteppingEnabled = false;
+        }
+
+        private void OnEnable()
+        {
+            Camera.onPostRender += RenderRuntimePartitionOverlay;
+        }
+
+        private void OnDisable()
+        {
+            Camera.onPostRender -= RenderRuntimePartitionOverlay;
         }
 
         public bool IsExperimentCompleted
@@ -278,8 +271,15 @@ namespace _GCM
             stateCollector = new StateCollector();
             voronoiPartitioner = new VoronoiPartitioner(totalUserCount, userRadius, shutterWidth, eps);
             episodeService = new EpisodeService(totalUserCount, SimulationCount_max, TargetDistancePerUser, text_currentEpi);
-            partitionVisualizer = new PartitionVisualizer(totalUserCount, prefab_VoronoiVertex, prefab_VoronoiSeedPoint, S2C_CenterPointerObject_Prefab);
+            partitionVisualizer = new PartitionVisualizer(
+                totalUserCount,
+                prefab_VoronoiVertex,
+                prefab_VoronoiSeedPoint,
+                S2C_CenterPointerObject_Prefab,
+                PartitionedSpaceMaterials,
+                false);
             partitionVisualizer.InitializePools();
+            EnsureRuntimePartitionGlMaterial();
 
             InitializeInfoLists(Vector2.zero);
 
@@ -291,12 +291,6 @@ namespace _GCM
             LoadCompareSeedsIfNeeded();
 
             InitializeVelocityTracker();
-            InitializePredictionEvaluator();
-            InitializePredictionExportFolderForExperiment();
-            InitializePredictiveOccupancy();
-            InitializePartitionRiskLayer();
-            InitializePartitionUpdateLayer();
-            InitializeLocalSafeTargetSelection();
 
             // Manually trigger the first episode during startup.
             ResetEpisode();
@@ -380,195 +374,12 @@ namespace _GCM
             };
         }
 
-        private void InitializePredictionEvaluator()
-        {
-            PredictionModuleConfig predictionConfig = moduleConfig.Prediction;
-            predictionEvaluator = new PredictionEvaluator
-            {
-                EnableEvaluation = predictionConfig.EnableEvaluation,
-                ExportResolvedSamples = predictionConfig.ExportResolvedSamples,
-                SampleEveryNFrames = predictionConfig.SampleEveryNFrames
-            };
-
-            predictionEvaluator.Horizons.Clear();
-            if (predictionConfig.EvaluationHorizons != null)
-            {
-                for (int i = 0; i < predictionConfig.EvaluationHorizons.Count; i++)
-                {
-                    if (predictionConfig.EvaluationHorizons[i] > 0f)
-                        predictionEvaluator.Horizons.Add(predictionConfig.EvaluationHorizons[i]);
-                }
-            }
-
-            predictionEvaluator.ClearAll();
-        }
-
-        private void InitializePredictiveOccupancy()
-        {
-            PredictiveOccupancyModuleConfig occupancyConfig = moduleConfig.PredictiveOccupancy;
-            predictiveOccupancyBuilder = new PredictiveOccupancyBuilder();
-            predictiveUncertaintyModel = new PredictionUncertaintyModel();
-            latestPredictedOccupancyFrame = new PredictedOccupancyFrame();
-
-            predictiveOccupancyVisualizer = new PredictiveOccupancyVisualizer();
-            predictiveOccupancyVisualizer.ColorResolver = userIndex =>
-                PartitionVisualizer.ResolvePartitionColor(userIndex, PartitionedSpaceMaterials);
-
-            horizonSelector = new PredictionHorizonSelector
-            {
-                MeanErrorThreshold = occupancyConfig.TrustedHorizonMeanErrorThreshold,
-                StdErrorThreshold = occupancyConfig.TrustedHorizonStdErrorThreshold,
-                MaxCensoredCount = occupancyConfig.TrustedHorizonMaxCensoredCount
-            };
-        }
-
-        private void InitializePredictionExportFolderForExperiment()
-        {
-            if (!moduleConfig.Prediction.EnableEvaluation || !moduleConfig.Prediction.ExportResolvedSamples)
-                return;
-
-            string predictionRoot = Path.Combine(Directory.GetCurrentDirectory(), "CGnA_DataLog", "predictionEvaluate");
-            Directory.CreateDirectory(predictionRoot);
-
-            string folderNameBase = $"prediction_eval_{DateTime.Now:yyyyMMdd_HHmmss}";
-            string candidateFolderPath = Path.Combine(predictionRoot, folderNameBase);
-            int suffix = 1;
-
-            while (Directory.Exists(candidateFolderPath))
-            {
-                candidateFolderPath = Path.Combine(predictionRoot, $"{folderNameBase}_{suffix:00}");
-                suffix++;
-            }
-
-            Directory.CreateDirectory(candidateFolderPath);
-            predictionExperimentFolderPath = candidateFolderPath;
-
-            Debug.Log($"[PredictionEvaluator] Experiment export folder: {predictionExperimentFolderPath}");
-        }
-
-        private void InitializePartitionRiskLayer()
-        {
-            PartitionRiskModuleConfig riskConfig = moduleConfig.PartitionRisk;
-            PartitionRiskConfig config = new PartitionRiskConfig
-            {
-                OutputEveryNFrames = Mathf.Max(1, riskConfig.OutputEveryNFrames),
-                CellBoundarySafeClearance = riskConfig.CellBoundarySafeClearance,
-                PhysicalBoundarySafeClearance = riskConfig.PhysicalBoundarySafeClearance,
-                PairSafeSeparation = riskConfig.PairSafeSeparation,
-                SeedDeltaReference = riskConfig.SeedDeltaReference,
-                AdjacencyRiskThreshold = riskConfig.AdjacencyThreshold,
-                DominantRiskNoneThreshold = riskConfig.DominantNoneThreshold,
-                DominantRiskMixedGap = riskConfig.DominantMixedGap,
-                Weights = new RiskWeights
-                {
-                    CellBoundaryWeight = riskConfig.WeightCellBoundary,
-                    UserWeight = riskConfig.WeightUser,
-                    SmoothWeight = riskConfig.WeightSmooth
-                }
-            };
-
-            partitionRiskEvaluator = new PartitionRiskEvaluator(config);
-            partitionRiskLogger = new PartitionRiskLogger(config.OutputEveryNFrames);
-            partitionRiskVisualizer = new PartitionRiskVisualizer();
-            latestPartitionRiskFrame = null;
-        }
-
-        private void InitializePartitionUpdateLayer()
-        {
-            PartitionUpdateModuleConfig updateConfig = moduleConfig.PartitionUpdate;
-            partitionUpdateTriggerEvaluator = new PartitionUpdateTriggerEvaluator(
-                updateConfig.TauCellRiskEnter,
-                updateConfig.TauCellRiskExit,
-                updateConfig.TauNeighborRiskEnter,
-                updateConfig.TauNeighborRiskExit,
-                updateConfig.PersistFramesCell,
-                updateConfig.PersistFramesNeighbor,
-                updateConfig.SeedUpdateCooldown,
-                updateConfig.SeedTriggerMoveThreshold);
-
-            riskDrivenSeedUpdater = new RiskDrivenSeedUpdater(
-                updateConfig.SeedTrendWeight,
-                updateConfig.SeedNeighborWeight,
-                updateConfig.SeedAnchorWeight,
-                updateConfig.SeedStepLow,
-                updateConfig.SeedStepMedium,
-                updateConfig.SeedStepHigh,
-                updateConfig.MaxSeedShiftPerUpdate,
-                updateConfig.MaxSeedOffsetFromUser);
-
-            partitionUpdateAcceptancePolicy = new PartitionUpdateAcceptancePolicy(
-                updateConfig.PartitionAcceptEpsilon,
-                updateConfig.PartitionCellRiskWeight,
-                updateConfig.PartitionNeighborRiskWeight,
-                updateConfig.PartitionMaxAllowedCellRiskWorsen,
-                updateConfig.PartitionMaxAllowedNeighborRiskWorsen);
-
-            partitionUpdateLogger = new PartitionUpdateLogger();
-            partitionUpdateVisualizer = new PartitionUpdateVisualizer();
-            partitionUpdateCoordinator = new PartitionUpdateCoordinator(
-                totalUserCount,
-                voronoiPartitioner,
-                partitionRiskEvaluator,
-                partitionUpdateTriggerEvaluator,
-                riskDrivenSeedUpdater,
-                partitionUpdateAcceptancePolicy,
-                partitionUpdateLogger);
-
-            partitionUpdateStates = new RiskDrivenSeedUpdateState[Mathf.Max(0, totalUserCount)];
-            for (int i = 0; i < partitionUpdateStates.Length; i++)
-            {
-                partitionUpdateStates[i] = new RiskDrivenSeedUpdateState();
-            }
-
-            latestPartitionUpdateAttempts.Clear();
-        }
-
-        private void InitializeLocalSafeTargetSelection()
-        {
-            LocalSafeTargetModuleConfig localConfig = moduleConfig.LocalSafeTarget;
-            var config = new LocalSafeTargetConfig
-            {
-                FanHalfAngleDegrees = localConfig.FanHalfAngleDeg,
-                SearchRadiusMin = localConfig.SearchRadiusMin,
-                SearchRadiusMax = localConfig.SearchRadiusMax,
-                BoundaryBufferMin = localConfig.BoundaryBufferMin,
-                BoundaryBufferMax = localConfig.BoundaryBufferMax,
-                GridResolutionMin = localConfig.GridResolutionMin,
-                GridResolutionMax = localConfig.GridResolutionMax,
-                WeightBoundaryDist = localConfig.WeightBoundaryDist,
-                WeightOccupancyDist = localConfig.WeightOccupancyDist,
-                WeightDistancePenalty = localConfig.WeightDistancePenalty,
-                SampleDensityPerM2 = localConfig.SampleDensityPerM2,
-                MinSamplesPerUser = localConfig.MinSamplesPerUser,
-                MaxSamplesPerUser = localConfig.MaxSamplesPerUser,
-                AngleSampleCount = localConfig.AngleSamples,
-                RadiusSampleCount = localConfig.RadiusSamples,
-                WeightSelfOpen = localConfig.WeightSelfOpen,
-                WeightFrontMargin = localConfig.WeightFrontMargin,
-                WeightNeighborImpact = localConfig.WeightNeighborImpact,
-                WeightHeadingDeviation = localConfig.WeightHeadingDeviation,
-                NeighborSafetyBuffer = localConfig.NeighborSafetyBuffer
-            };
-
-            localSafeTargetSelector = new LocalSafeTargetSelector(config);
-            latestLocalTargets.Clear();
-
-            // Initialize visualizer
-            localSafeTargetVisualizer = gameObject.GetComponent<RDW.Coordination.Visualization.LocalSafeTargetVisualizer>();
-            if (localSafeTargetVisualizer == null)
-            {
-                localSafeTargetVisualizer = gameObject.AddComponent<RDW.Coordination.Visualization.LocalSafeTargetVisualizer>();
-            }
-            localSafeTargetVisualizer.Initialize(stateCollector);
-        }
-
-        private int GetCurrentEpisodeId()
-        {
-            return episodeService.CurrentSimulationCount + 1;
-        }
-
         private void OnDestroy()
         {
+            proactiveRuntimeBenchmarkRecorder?.FlushPartial();
+            ProactiveResetPairOutcomeLogger.ResetSession("MANAGER_DESTROYED");
+            ProactiveShadowEventLogger.ResetSession();
+
             if (voronoiPartitioner != null)
             {
                 voronoiPartitioner.Dispose();
@@ -579,6 +390,12 @@ namespace _GCM
             {
                 partitionVisualizer.Dispose();
                 partitionVisualizer = null;
+            }
+
+            if (runtimePartitionGlMaterial != null)
+            {
+                Destroy(runtimePartitionGlMaterial);
+                runtimePartitionGlMaterial = null;
             }
         }
 
@@ -593,28 +410,15 @@ namespace _GCM
                 return;
             }
 
+            // Close sessions while the current episode's user objects are still valid.
+            ProactiveResetPairOutcomeLogger.ResetSession("EPISODE_RESET");
+
             simulationFrameIndex = 0;
-            simulationElapsedTime = 0f;
 
             SetResetParameters();
 
             if (bExportInitialStateOnlyFromSeedReplay)
                 return;
-
-            if (predictionEvaluator != null)
-            {
-                predictionEvaluator.BeginEpisode(GetCurrentEpisodeId());
-            }
-
-            if (partitionRiskEvaluator != null)
-            {
-                partitionRiskEvaluator.ResetTemporalState();
-            }
-
-            if (partitionUpdateLogger != null)
-            {
-                partitionUpdateLogger.ResetSession();
-            }
 
             BidirectionalCollisionRecoverabilityEvaluator.ResetTemporalState();
             VoronoiBoundaryProactiveResetTriggerDetector.ResetTemporalState();
@@ -624,14 +428,20 @@ namespace _GCM
             if (proactiveResetPipeline != null)
             {
                 proactiveResetPipeline.ClearActiveTriggerSessions();
+                ProactiveUserResetSettings proactiveSettings = RDWSimulationManager.instance != null &&
+                    RDWSimulationManager.instance.simulationSetting != null
+                    ? RDWSimulationManager.instance.simulationSetting.proactiveUserReset
+                    : null;
+                proactiveResetPipeline.ResetRandomSelectionState(
+                    currentEpisodeSeed,
+                    proactiveSettings != null ? proactiveSettings.randomSelectionSeed : 0);
             }
             ProactiveTriggerWindowLogger.ResetSession();
             ProactiveCandidateFrameLogger.ResetSession();
+            ProactiveShadowEventLogger.ResetSession();
             BidirectionalCollisionDebugVisualizer.ResetSession();
             proactiveResetCooldown.Clear();
 
-            latestPartitionRiskFrame = null;
-            latestPartitionUpdateAttempts.Clear();
         }
 
         /// <summary>
@@ -662,22 +472,14 @@ namespace _GCM
   
             FrameState frameState = stateCollector.CaptureFrameState(totalUserCount);
             VelocityModuleConfig velocityConfig = moduleConfig.Velocity;
-            PredictionModuleConfig predictionConfig = moduleConfig.Prediction;
-            PredictiveOccupancyModuleConfig occupancyConfig = moduleConfig.PredictiveOccupancy;
-            PartitionRiskModuleConfig riskConfig = moduleConfig.PartitionRisk;
-            PartitionUpdateModuleConfig updateConfig = moduleConfig.PartitionUpdate;
-            LocalSafeTargetModuleConfig localSafeTargetConfig = moduleConfig.LocalSafeTarget;
 
-            AdvanceSimulationClock();
+            AdvanceSimulationFrame();
             UpdateVelocityTracker(frameState, velocityConfig);
-            UpdatePredictiveOccupancy(frameState, occupancyConfig);
-            UpdatePredictionSampling(frameState, predictionConfig);
 
-            if (TryEndEpisodeIfNeeded(predictionConfig))
+            if (TryEndEpisodeIfNeeded())
                 return;
 
-            EvaluatePartitionAndRisk(frameState, velocityConfig, riskConfig, updateConfig);
-            UpdateLocalSafeTargetModule(frameState, localSafeTargetConfig);
+            UpdatePartition(frameState, velocityConfig);
 
             // Removed bEnable_InitPhyUserPosUni one-frame lock logic
             // Removed bOneframetimerblockVoronoi logic
@@ -687,14 +489,15 @@ namespace _GCM
 
             /// Simulate the designated redirection controller
             simulationManager.SimulateRDW();
+            ProactiveResetPairOutcomeLogger.Tick(simulationManager.GetRedirectedUnits);
+            ProactiveShadowEventLogger.Tick();
 
             // AddRewards(); // Removed
         }
 
-        private void AdvanceSimulationClock()
+        private void AdvanceSimulationFrame()
         {
             simulationFrameIndex++;
-            simulationElapsedTime += Time.fixedDeltaTime;
         }
 
         private void UpdateVelocityTracker(FrameState frameState, VelocityModuleConfig velocityConfig)
@@ -707,40 +510,7 @@ namespace _GCM
             velocityPredictor.Update(frameState.PhysicalUsers, Time.fixedDeltaTime, velocityConfig.UseVelocityOffset);
         }
 
-        private void UpdatePredictiveOccupancy(FrameState frameState, PredictiveOccupancyModuleConfig occupancyConfig)
-        {
-            if (!occupancyConfig.Enable || predictiveOccupancyBuilder == null)
-                return;
-
-            latestPredictedOccupancyFrame = predictiveOccupancyBuilder.BuildFrame(
-                frameState.PhysicalUsers,
-                velocityPredictor,
-                occupancyConfig.Horizons,
-                predictiveUncertaintyModel,
-                simulationFrameIndex,
-                simulationElapsedTime);
-        }
-
-        private void UpdatePredictionSampling(FrameState frameState, PredictionModuleConfig predictionConfig)
-        {
-            if (predictionEvaluator == null)
-                return;
-
-            if (predictionEvaluator.ShouldSample(simulationFrameIndex))
-            {
-                predictionEvaluator.RegisterPredictions(
-                    GetCurrentEpisodeId(),
-                    simulationFrameIndex,
-                    simulationElapsedTime,
-                    frameState.PhysicalUsers,
-                    velocityPredictor,
-                    predictionConfig.TrajectoryModeLabel);
-            }
-
-            predictionEvaluator.ResolveDuePredictions(simulationElapsedTime, frameState.PhysicalUsers);
-        }
-
-        private bool TryEndEpisodeIfNeeded(PredictionModuleConfig predictionConfig)
+        private bool TryEndEpisodeIfNeeded()
         {
             episodeService.SimulationCountMax = SimulationCount_max;
             episodeService.TargetDistancePerUser = TargetDistancePerUser;
@@ -753,60 +523,7 @@ namespace _GCM
 
             Debug.Log($"Episode Finished. Total Virtual Dist: {stateCollector.CurrentEpisodeTotalDistance}");
 
-            int endedEpisodeId = GetCurrentEpisodeId();
-            bool isLastEpisodeInExperiment = endedEpisodeId >= SimulationCount_max;
-
-            if (predictionEvaluator != null && predictionConfig.EnableEvaluation)
-            {
-                List<EpisodePredictionSummary> episodeSummaries = predictionEvaluator.EndEpisode(true);
-                Debug.Log("[PredictionEvaluator] " + predictionEvaluator.BuildReadableSummary(episodeSummaries));
-
-                if (horizonSelector != null)
-                {
-                    HorizonSelectionResult selection = horizonSelector.SelectTrustedHorizons(episodeSummaries, predictionConfig.TrajectoryModeLabel);
-                    Debug.Log($"[HorizonSelector] Trusted horizons: {string.Join(", ", selection.TrustedHorizons)} | Untrusted horizons: {string.Join(", ", selection.UntrustedHorizons)}");
-                }
-
-                if (predictionConfig.ExportResolvedSamples)
-                {
-                    if (string.IsNullOrEmpty(predictionExperimentFolderPath) || !Directory.Exists(predictionExperimentFolderPath))
-                    {
-                        InitializePredictionExportFolderForExperiment();
-                    }
-
-                    string episodeSamplePath = Path.Combine(
-                        predictionExperimentFolderPath,
-                        $"prediction_eval_episode_{endedEpisodeId:000}.csv");
-                    predictionEvaluator.ExportEpisodeSamplesCsv(episodeSamplePath);
-                }
-
-                predictionEvaluator.ClearEpisodeData();
-            }
-
             episodeService.FinalizeEpisode(stateCollector);
-
-            if (predictionEvaluator != null && predictionConfig.EnableEvaluation && isLastEpisodeInExperiment)
-            {
-                if (predictionConfig.ExportResolvedSamples)
-                {
-                    if (string.IsNullOrEmpty(predictionExperimentFolderPath) || !Directory.Exists(predictionExperimentFolderPath))
-                    {
-                        InitializePredictionExportFolderForExperiment();
-                    }
-
-                    string overallSummaryPath = Path.Combine(
-                        predictionExperimentFolderPath,
-                        "prediction_eval_overall_summary.csv");
-                    predictionEvaluator.ExportOverallSummaryCsv(overallSummaryPath);
-                }
-
-                predictionEvaluator.ClearAll();
-
-                if (predictionConfig.ExportResolvedSamples)
-                {
-                    InitializePredictionExportFolderForExperiment();
-                }
-            }
 
             if (episodeService.IsExperimentCompleted)
             {
@@ -845,11 +562,7 @@ namespace _GCM
             return liveVRNetworkManager.AreAllExpectedUsersRunComplete();
         }
 
-        private void EvaluatePartitionAndRisk(
-            FrameState frameState,
-            VelocityModuleConfig velocityConfig,
-            PartitionRiskModuleConfig riskConfig,
-            PartitionUpdateModuleConfig updateConfig)
+        private void UpdatePartition(FrameState frameState, VelocityModuleConfig velocityConfig)
         {
             IReadOnlyList<Vector3> offsetResult = velocityPredictor.GetOffsets();
             latestPartitionResult = voronoiPartitioner.Build(
@@ -861,45 +574,8 @@ namespace _GCM
                 physicalRoom_height_half);
 
             ApplyPartitionResult(latestPartitionResult);
-
-            latestPartitionRiskFrame = null;
-            if (!riskConfig.EnableEvaluation || partitionRiskEvaluator == null)
-                return;
-
-            latestPartitionRiskFrame = partitionRiskEvaluator.Evaluate(
-                simulationFrameIndex,
-                simulationElapsedTime,
-                latestPartitionResult,
-                latestPredictedOccupancyFrame,
-                frameState.PhysicalUsers,
-                physicalRoom_width_half,
-                physicalRoom_height_half);
-
-            if (updateConfig.EnableRiskDrivenUpdate)
-            {
-                TryApplyRiskDrivenPartitionUpdate(frameState, offsetResult);
-            }
-
-            if (riskConfig.EnableLogging && partitionRiskLogger != null)
-            {
-                partitionRiskLogger.TryLogFrame(latestPartitionRiskFrame);
-            }
         }
 
-        private void UpdateLocalSafeTargetModule(FrameState frameState, LocalSafeTargetModuleConfig localSafeTargetConfig)
-        {
-            if (!localSafeTargetConfig.EnableSelection || localSafeTargetSelector == null || latestPartitionResult == null)
-                return;
-
-            TrySelectLocalSafeTargets(frameState, latestPartitionResult, latestPartitionRiskFrame, latestPredictedOccupancyFrame);
-            ApplyLocalTargetsToRedirectors();
-
-            if (localSafeTargetConfig.EnableVisualization && localSafeTargetVisualizer != null)
-            {
-                localSafeTargetVisualizer.UpdateTargets(latestLocalTargets);
-                localSafeTargetVisualizer.UpdateCellVertices(dic_AreaSegmentsVertex);
-            }
-        }
         private void ApplyPartitionResult(PartitionResult partitionResult)
         {
             if (partitionResult == null)
@@ -935,6 +611,7 @@ namespace _GCM
                     partitionVisualizer.SetCenterPointerActive(i, false);
                 }
             }
+
         }
 
         private void TryEvaluateBidirectionalRecoverabilityCandidates(PartitionResult partitionResult)
@@ -986,16 +663,48 @@ namespace _GCM
                 TimeSeconds = Time.time,
                 FixedDeltaTime = Time.fixedDeltaTime,
                 ProactiveEnabled = proactiveEnabled,
+                SuppressExecution = proactiveSettings.shadowMode && proactiveEnabled,
                 ShouldRunPrecheck = shouldRunPrecheck,
                 DebugVisualizationEnabled = debugVisualizationEnabled
             };
 
+            bool measureRuntime = false;
+            long runtimeStartTicks = 0L;
+            if (proactiveSettings.enableRuntimeBenchmark)
+            {
+                if (proactiveRuntimeBenchmarkRecorder == null)
+                    proactiveRuntimeBenchmarkRecorder = new ProactiveRuntimeBenchmarkRecorder();
+
+                measureRuntime = proactiveRuntimeBenchmarkRecorder.TryBeginFrame(
+                    proactiveSettings,
+                    units.Length,
+                    simulationManager.simulationSetting.enableProactiveResetPairDistanceLogging,
+                    debugVisualizationEnabled,
+                    RoadConflictTuningLogger.Instance != null && RoadConflictTuningLogger.Instance.isActiveAndEnabled,
+                    out runtimeStartTicks);
+            }
+
             ProactiveResetFrameResult result = proactiveResetPipeline.Evaluate(context);
-            LogProactiveResetTriggers(result.Triggers);
-            DispatchProactiveResetIntents(result.Intents, units);
+            if (measureRuntime)
+            {
+                proactiveRuntimeBenchmarkRecorder.EndFrame(
+                    runtimeStartTicks,
+                    simulationFrameIndex,
+                    result);
+            }
+            bool shadowMode = context.SuppressExecution;
+            LogProactiveResetTriggers(result.Triggers, !shadowMode);
+            if (shadowMode)
+            {
+                LogProactiveShadowEvents(context, result.Intents, units);
+            }
+            else
+            {
+                DispatchProactiveResetIntents(result.Intents, units);
+            }
         }
 
-        private void LogProactiveResetTriggers(List<ProactiveResetTriggerEvent> triggers)
+        private void LogProactiveResetTriggers(List<ProactiveResetTriggerEvent> triggers, bool showSignal)
         {
             if (triggers == null || triggers.Count == 0)
                 return;
@@ -1020,6 +729,39 @@ namespace _GCM
                     triggerEvent.ReverseWallDistanceB,
                     triggerEvent.ConflictBoundaryTrendHitCount,
                     triggerEvent.ConflictBoundaryTrendWindowFrames);
+
+                if (showSignal)
+                {
+                    ShowProactiveResetSignal(
+                        "RESET SIGNAL",
+                        string.Format("U{0}+U{1}", triggerEvent.UnitAId, triggerEvent.UnitBId),
+                        new Color(1f, 0.64f, 0.12f, 1f));
+                }
+            }
+        }
+
+        private void LogProactiveShadowEvents(
+            ProactiveResetFrameContext context,
+            List<ProactiveResetIntent> intents,
+            RedirectedUnit[] units)
+        {
+            if (context == null || !context.SuppressExecution)
+                return;
+
+            if (proactiveResetIntentDispatcher == null)
+            {
+                proactiveResetIntentDispatcher = new ProactiveResetIntentDispatcher(proactiveResetCooldown);
+            }
+
+            List<ProactiveResetIntent> dispatchableIntents =
+                proactiveResetIntentDispatcher.CollectDispatchableIntents(
+                    intents,
+                    units,
+                    simulationFrameIndex);
+
+            for (int i = 0; i < dispatchableIntents.Count; i++)
+            {
+                ProactiveShadowEventLogger.LogWouldDispatch(context, dispatchableIntents[i]);
             }
         }
 
@@ -1053,6 +795,14 @@ namespace _GCM
                 proactiveSettings.pairExecutionCooldownSeconds);
         }
 
+        public void NotifyProactiveResetExecutionStarted(int userId, int otherUserId = -1)
+        {
+            ShowProactiveResetExecution(
+                "RESET ACTIVE",
+                string.Format("U{0}  partner U{1}", userId, otherUserId),
+                new Color(1f, 0.20f, 0.16f, 1f));
+        }
+
         private int GetUnitIndexById(int unitId)
         {
             RedirectedUnit[] units = RDWSimulationManager.instance != null
@@ -1071,139 +821,6 @@ namespace _GCM
             return -1;
         }
 
-        private void SyncPartitionUpdateStatesWithCurrentSeeds()
-        {
-            if (partitionUpdateTriggerEvaluator == null || partitionUpdateStates == null)
-                return;
-
-            List<Vector2> currentSeeds = voronoiPartitioner != null ? voronoiPartitioner.GetSeedPointsCopy() : null;
-            partitionUpdateTriggerEvaluator.ResetAll(partitionUpdateStates, currentSeeds);
-        }
-
-        private void TryApplyRiskDrivenPartitionUpdate(FrameState frameState, IReadOnlyList<Vector3> offsetResult)
-        {
-            if (partitionUpdateCoordinator == null)
-                return;
-
-            PartitionUpdateModuleConfig updateConfig = moduleConfig.PartitionUpdate;
-            VelocityModuleConfig velocityConfig = moduleConfig.Velocity;
-            partitionUpdateCoordinator.Execute(
-                updateConfig.EnableRiskDrivenUpdate,
-                frameState,
-                offsetResult,
-                velocityPredictor,
-                latestPredictedOccupancyFrame,
-                partitionUpdateStates,
-                latestPartitionUpdateAttempts,
-                simulationFrameIndex,
-                simulationElapsedTime,
-                Time.deltaTime,
-                velocityConfig.UseVelocityOffset,
-                physicalRoom_width_half,
-                physicalRoom_height_half,
-                ref latestPartitionResult,
-                ref latestPartitionRiskFrame,
-                ApplyPartitionResult);
-        }
-
-        /// <summary>
-        /// Phase 5: Select local safe targets for each user within their Voronoi cell
-        /// </summary>
-        private void TrySelectLocalSafeTargets(
-            FrameState frameState,
-            PartitionResult partitionResult,
-            PartitionRiskFrame riskFrame,
-            PredictedOccupancyFrame occupancyFrame)
-        {
-            if (localSafeTargetSelector == null || frameState == null || partitionResult == null)
-                return;
-
-            latestLocalTargets.Clear();
-
-            // Select target for each user
-            for (int userId = 0; userId < totalUserCount; userId++)
-            {
-                // Get user data
-                if (userId >= frameState.PhysicalUsers.Count)
-                    continue;
-
-                var user = frameState.PhysicalUsers[userId];
-                Vector2 userPosition = new Vector2(user.transform.position.x, user.transform.position.z);
-                Vector2 userHeading = new Vector2(user.transform.forward.x, user.transform.forward.z).normalized;
-
-                // Get cell vertices
-                if (!dic_AreaSegmentsVertex.TryGetValue(userId, out List<Vector2> cellVertices) || cellVertices.Count < 3)
-                    continue;
-
-                // Get cell centroid
-                Vector2 cellCentroid = Vector2.zero;
-                foreach (var v in cellVertices)
-                    cellCentroid += v;
-                cellCentroid /= cellVertices.Count;
-
-                // Get all user positions for occupancy context
-                var allUserPositions = new List<Vector2>();
-                foreach (var u in frameState.PhysicalUsers)
-                {
-                    allUserPositions.Add(new Vector2(u.transform.position.x, u.transform.position.z));
-                }
-
-                // Get occupancy bands
-                var occupancyBands = occupancyFrame?.Bands ?? new List<PredictedOccupancyBand>();
-
-                // Run selector
-                var result = localSafeTargetSelector.SelectTargetForUser(
-                    userId,
-                    userPosition,
-                    userHeading,
-                    cellVertices,
-                    cellCentroid,
-                    allUserPositions,
-                    occupancyBands,
-                    riskFrame);
-
-                latestLocalTargets[userId] = result;
-            }
-        }
-
-        /// <summary>
-        /// Apply selected safe targets to steering redirectors
-        /// </summary>
-        private void ApplyLocalTargetsToRedirectors()
-        {
-            var redirectedUnits = RDWSimulationManager.instance.GetRedirectedUnits;
-            if (redirectedUnits == null)
-                return;
-
-            foreach (var kvp in latestLocalTargets)
-            {
-                int userId = kvp.Key;
-                LocalTargetResult targetResult = kvp.Value;
-
-                if (userId < 0 || userId >= redirectedUnits.Length)
-                    continue;
-
-                var redirectedUnit = redirectedUnits[userId];
-                if (redirectedUnit == null)
-                    continue;
-
-                var redirector = redirectedUnit.GetRedirector();
-                if (redirector == null)
-                    continue;
-
-                // Only apply if valid target was found
-                if (!targetResult.HasValidTarget)
-                    continue;
-
-                // Try to inject target into redirector (if it supports it)
-                if (redirector is S2CRedirector steerToTargetRedir)
-                {
-                    steerToTargetRedir.SetExternalSafeTarget(targetResult.TargetPosition);
-                }
-                // Note: APFRedirector already uses cell vertices, doesn't need explicit target
-            }
-        }
-
         private void FixedUpdate()
         {
             ProcessStep();
@@ -1218,31 +835,108 @@ namespace _GCM
         {
             EnsureModuleConfig();
 
-            if (moduleConfig.PredictiveOccupancy.EnableGizmos && predictiveOccupancyVisualizer != null && latestPredictedOccupancyFrame != null)
-            {
-                predictiveOccupancyVisualizer.Draw(latestPredictedOccupancyFrame, moduleConfig.PredictiveOccupancy.GizmoHeight);
-            }
-
-            if (moduleConfig.PartitionRisk.EnableVisualization && partitionRiskVisualizer != null && latestPartitionRiskFrame != null && stateCollector != null)
-            {
-                partitionRiskVisualizer.Draw(latestPartitionRiskFrame, stateCollector.PhysicalUsers);
-            }
-
-            if (moduleConfig.PartitionUpdate.EnableVisualization && partitionUpdateVisualizer != null)
-            {
-                partitionUpdateVisualizer.Draw(latestPartitionUpdateAttempts, latestPartitionResult);
-            }
-
             BidirectionalCollisionDebugVisualizer.DrawGizmos();
             PartitionVisualizer.DrawPartitionAreaGizmos(dic_AreaSegmentsVertex, PartitionedSpaceMaterials);
+        }
+
+        private void RenderRuntimePartitionOverlay(Camera camera)
+        {
+            if (!Application.isPlaying || !enableRuntimePartitionOverlay || latestPartitionResult == null || latestPartitionResult.RegionVertices == null)
+                return;
+
+            if (camera == null)
+                return;
+
+            EnsureRuntimePartitionGlMaterial();
+            if (runtimePartitionGlMaterial == null)
+                return;
+
+            runtimePartitionGlMaterial.SetPass(0);
+            GL.PushMatrix();
+            GL.LoadProjectionMatrix(camera.projectionMatrix);
+            GL.modelview = camera.worldToCameraMatrix;
+
+            foreach (KeyValuePair<int, List<Vector2>> region in latestPartitionResult.RegionVertices)
+            {
+                List<Vector2> vertices = region.Value;
+                if (vertices == null || vertices.Count < 3)
+                    continue;
+
+                Color fillColor = PartitionVisualizer.ResolvePartitionColor(region.Key, PartitionedSpaceMaterials);
+                fillColor.a = 0.28f;
+                GL.Begin(GL.TRIANGLES);
+                GL.Color(fillColor);
+                for (int i = 1; i < vertices.Count - 1; i++)
+                {
+                    DrawRuntimePartitionVertex(vertices[0]);
+                    DrawRuntimePartitionVertex(vertices[i]);
+                    DrawRuntimePartitionVertex(vertices[i + 1]);
+                }
+                GL.End();
+
+                Color outlineColor = fillColor;
+                outlineColor.a = 1.0f;
+                GL.Begin(GL.LINE_STRIP);
+                GL.Color(outlineColor);
+                for (int i = 0; i <= vertices.Count; i++)
+                {
+                    Vector2 vertex = vertices[i % vertices.Count];
+                    DrawRuntimePartitionVertex(vertex);
+                }
+                GL.End();
+            }
+
+            GL.PopMatrix();
+        }
+
+        private static void DrawRuntimePartitionVertex(Vector2 vertex)
+        {
+            GL.Vertex3(vertex.x, 0.06f, vertex.y);
+        }
+
+        private void EnsureRuntimePartitionGlMaterial()
+        {
+            if (runtimePartitionGlMaterial != null)
+                return;
+
+            Shader shader = Shader.Find("Hidden/Internal-Colored");
+            if (shader == null)
+                return;
+
+            runtimePartitionGlMaterial = new Material(shader)
+            {
+                name = "Runtime partition GL overlay",
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            runtimePartitionGlMaterial.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            runtimePartitionGlMaterial.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            runtimePartitionGlMaterial.SetInt("_Cull", (int)UnityEngine.Rendering.CullMode.Off);
+            runtimePartitionGlMaterial.SetInt("_ZWrite", 0);
+            runtimePartitionGlMaterial.renderQueue = 3000;
         }
 
         private void OnGUI()
         {
             RDWSimulationManager simulationManager = RDWSimulationManager.instance;
-            if (simulationManager == null || simulationManager.simulationSetting == null || !simulationManager.simulationSetting.useDebugMode)
+            if (simulationManager == null || simulationManager.simulationSetting == null)
                 return;
 
+            if (simulationManager.simulationSetting.useDebugMode)
+                DrawResetActionCounter(simulationManager);
+
+            if (enableProactiveResetPrompt &&
+                (!proactiveResetPromptRequiresDebugMode || simulationManager.simulationSetting.useDebugMode))
+            {
+                float signalTime = Time.time;
+                bool showExecution = signalTime <= proactiveResetExecutionUntilTime;
+                bool showSignal = signalTime <= proactiveResetSignalUntilTime;
+                if (showExecution || showSignal)
+                    DrawProactiveResetPrompts(showExecution, showSignal);
+            }
+        }
+
+        private void DrawResetActionCounter(RDWSimulationManager simulationManager)
+        {
             EnsureResetActionCounterGuiStyles();
 
             RDWSimulationManager.ResetActionDebugStats stats = simulationManager.GetResetActionDebugStats();
@@ -1283,6 +977,83 @@ namespace _GCM
 
             previousResetActionDebugStats = stats;
             hasPreviousResetActionDebugStats = true;
+        }
+
+        private void ShowProactiveResetSignal(string headline, string detail, Color color)
+        {
+            if (!enableProactiveResetPrompt)
+                return;
+
+            proactiveResetSignalText = headline + "  " + detail;
+            proactiveResetSignalColor = color;
+            proactiveResetSignalUntilTime = Time.time + Mathf.Max(0.25f, proactiveResetPromptDurationSeconds);
+        }
+
+        private void ShowProactiveResetExecution(string headline, string detail, Color color)
+        {
+            if (!enableProactiveResetPrompt)
+                return;
+
+            proactiveResetExecutionText = headline + "  " + detail;
+            proactiveResetExecutionColor = color;
+            proactiveResetExecutionUntilTime = Time.time + Mathf.Max(0.25f, proactiveResetPromptDurationSeconds);
+        }
+
+        private void DrawProactiveResetPrompts(bool showExecution, bool showSignal)
+        {
+            EnsureProactiveResetPromptGuiStyles();
+
+            float width = Mathf.Min(250f, Mathf.Max(190f, Screen.width - 32f));
+            float height = 26f;
+            float y = 16f;
+
+            if (showExecution)
+            {
+                DrawProactiveResetPromptLine(
+                    proactiveResetExecutionText,
+                    proactiveResetExecutionColor,
+                    new Rect(Screen.width - width - 16f, y, width, height));
+                y += height + 5f;
+            }
+
+            if (showSignal)
+            {
+                DrawProactiveResetPromptLine(
+                    proactiveResetSignalText,
+                    proactiveResetSignalColor,
+                    new Rect(Screen.width - width - 16f, y, width, height));
+            }
+        }
+
+        private void DrawProactiveResetPromptLine(string text, Color color, Rect panelRect)
+        {
+            Rect textRect = new Rect(panelRect.x + 6f, panelRect.y + 2f, panelRect.width - 12f, panelRect.height - 4f);
+
+            Color previousGuiColor = GUI.color;
+            GUI.color = new Color(color.r, color.g, color.b, 0.75f);
+            GUI.Box(panelRect, GUIContent.none, proactiveResetPromptPanelStyle);
+            GUI.color = previousGuiColor;
+            GUI.Label(textRect, text, proactiveResetPromptTextStyle);
+        }
+
+        private void EnsureProactiveResetPromptGuiStyles()
+        {
+            if (proactiveResetPromptPanelStyle == null)
+            {
+                proactiveResetPromptPanelStyle = new GUIStyle(GUI.skin.box);
+                proactiveResetPromptPanelStyle.normal.background = Texture2D.whiteTexture;
+            }
+
+            if (proactiveResetPromptTextStyle == null)
+            {
+                proactiveResetPromptTextStyle = new GUIStyle(GUI.skin.label);
+                proactiveResetPromptTextStyle.fontSize = 11;
+                proactiveResetPromptTextStyle.fontStyle = FontStyle.Bold;
+                proactiveResetPromptTextStyle.normal.textColor = Color.white;
+                proactiveResetPromptTextStyle.alignment = TextAnchor.MiddleCenter;
+                proactiveResetPromptTextStyle.richText = false;
+                proactiveResetPromptTextStyle.wordWrap = false;
+            }
         }
 
         private void EnsureResetActionCounterGuiStyles()
@@ -1411,7 +1182,6 @@ namespace _GCM
 
             InitializeInfoLists(Vector2.zero);
             voronoiPartitioner.ResetSeedsFromUsers(stateCollector.PhysicalUsers);
-            SyncPartitionUpdateStatesWithCurrentSeeds();
 
             // Update pre-positions to actual user positions to avoid initial distance jump.
             stateCollector.SyncPreAndCurrentToUsers(totalUserCount);

@@ -11,6 +11,7 @@ public class ProactiveResetFrameContext
     public float TimeSeconds;
     public float FixedDeltaTime;
     public bool ProactiveEnabled;
+    public bool SuppressExecution;
     public bool ShouldRunPrecheck;
     public bool DebugVisualizationEnabled;
 }

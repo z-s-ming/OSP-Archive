@@ -163,6 +163,8 @@ namespace _GCM
 
         public string BeginNewRunSession(string reason)
         {
+            ProactiveResetPairOutcomeLogger.ResetSession("RUN_SESSION_RESET");
+            ProactiveShadowEventLogger.ResetSession();
             Save_SteamingData_Batch();
             Save_InterResetDistance_Batch();
 
@@ -262,6 +264,11 @@ namespace _GCM
                 "raw/inter_reset_distance.csv",
                 "raw/proactive_trigger_frame.csv",
                 "raw/proactive_candidate_frame.csv",
+                "raw/proactive_runtime_benchmark_summary.csv",
+                "raw/proactive_runtime_benchmark_samples.csv",
+                "raw/proactive_execution_pair_outcome.csv",
+                "raw/proactive_execution_encounters.csv",
+                "raw/proactive_shadow_event.csv",
                 "raw/live_vr_network.csv"
             }, 1);
 
@@ -274,9 +281,13 @@ namespace _GCM
                 ProactiveUserResetSettings proactive = setting.proactiveUserReset;
                 AppendJsonProperty(sb, "enableStrategy", proactive.enableStrategy ? "true" : "false", false, 2);
                 sb.AppendLine(",");
+                AppendJsonProperty(sb, "shadowMode", proactive.shadowMode ? "true" : "false", false, 2);
+                sb.AppendLine(",");
                 AppendJsonProperty(sb, "judgeMode", proactive.judgeMode.ToString(), true, 2);
                 sb.AppendLine(",");
                 AppendJsonProperty(sb, "userSelectionMode", proactive.userSelectionMode.ToString(), true, 2);
+                sb.AppendLine(",");
+                AppendJsonProperty(sb, "randomSelectionSeed", proactive.randomSelectionSeed.ToString(CultureInfo.InvariantCulture), false, 2);
                 sb.AppendLine(",");
                 AppendJsonProperty(sb, "predictionHorizonSeconds", proactive.predictionHorizonSeconds.ToString("F6", CultureInfo.InvariantCulture), false, 2);
                 sb.AppendLine(",");

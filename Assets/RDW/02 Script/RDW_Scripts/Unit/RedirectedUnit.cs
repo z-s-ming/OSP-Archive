@@ -261,6 +261,14 @@ public class RedirectedUnit
                 int otherUserId = proactiveOtherUserId >= 0 ? proactiveOtherUserId : ResolveUserIdByRealUser(intersectedUser);
                 int executionId = ProactiveResetEventIdTracker.NextExecutionId();
                 ProactiveResetEventIdTracker.RecordExecution(true);
+                ProactiveResetPairOutcomeLogger.BeginExecution(
+                    this,
+                    userId,
+                    otherUserId,
+                    originTriggerId,
+                    originCandidateId,
+                    decisionId,
+                    executionId);
                 _GCM.GlobalCoordinationManager.instance?.RegisterProactiveUserResetExecution(userId, otherUserId);
                 RoadConflictTuningLogger.NotifyProactiveExecution(userId, otherUserId, executionId);
                 _GCM.GM_DataRecord.instance?.LogInterResetDistance(
@@ -288,6 +296,7 @@ public class RedirectedUnit
                     "USER_RESET_DONE",
                     isBidirectionalResetEvent,
                     true));
+                _GCM.GlobalCoordinationManager.instance?.NotifyProactiveResetExecutionStarted(userId, otherUserId);
                 Debug.Log(
                     $"[主动重置] triggerId={originTriggerId}, candidateId={originCandidateId}, decisionId={decisionId}, executionId={executionId}, dangerPair=({userId},{otherUserId}), userId={userId} 执行主动USER_RESET, other={(intersectedUser != null ? intersectedUser.gameObject.name : "null")}, " +
                     $"resetSignedAngle={proactiveResetSignedAngle:F2}deg, resetAbsAngle={proactiveResetAbsAngle:F2}deg");
@@ -310,6 +319,13 @@ public class RedirectedUnit
                 bool countedUserResetEvent = RDWSimulationManager.instance.RegisterUserResetEvent(id, intersectedUser, isBidirectionalResetEvent, false);
                 int userId = ResolveUserIdByRealUser(realUser);
                 int otherUserId = ResolveUserIdByRealUser(intersectedUser);
+                ProactiveResetPairOutcomeLogger.NotifyOrdinaryUserResetStarted(
+                    userId,
+                    otherUserId,
+                    isBidirectionalResetEvent);
+                ProactiveShadowEventLogger.NotifyOrdinaryUserResetStarted(
+                    userId,
+                    otherUserId);
                 Vector2 resetTargetDirection = UserResetDirectionResolver.ResolveDirection(this, intersectedUser);
                 _GCM.GM_DataRecord.instance?.LogInterResetDistance(
                     userId,
@@ -505,6 +521,7 @@ public class RedirectedUnit
         if (!isExternalResetActive || externalResetPlan.PlanId != planId)
             return false;
 
+        bool completedProactiveReset = externalResetPlan.IsProactive;
         previousStatus = externalResetPlan.DoneStatus;
         isExternalResetActive = false;
         isResetting = false;
@@ -515,6 +532,9 @@ public class RedirectedUnit
             resetter.isFirst = true;
             RDWSimulationManager.instance.Enqueue_UserResetFilter(DateTime.Now);
         }
+
+        if (completedProactiveReset)
+            ProactiveResetPairOutcomeLogger.NotifyProactiveResetEnded(this, "COMPLETED");
 
         return true;
     }
@@ -529,6 +549,7 @@ public class RedirectedUnit
         if (!isExternalResetActive || externalResetPlan.PlanId != planId)
             return false;
 
+        bool completedProactiveReset = externalResetPlan.IsProactive;
         if (virtualUser != null && virtualUser.transform2D != null)
         {
             virtualUser.transform2D.localPosition = frozenVirtualPosition;
@@ -550,6 +571,9 @@ public class RedirectedUnit
             RDWSimulationManager.instance.Enqueue_UserResetFilter(DateTime.Now);
         }
 
+        if (completedProactiveReset)
+            ProactiveResetPairOutcomeLogger.NotifyProactiveResetEnded(this, "COMPLETED");
+
         return true;
     }
 
@@ -561,6 +585,9 @@ public class RedirectedUnit
 
     public void CancelExternalResetForLiveRestart()
     {
+        if (isExternalResetActive && externalResetPlan.IsProactive)
+            ProactiveResetPairOutcomeLogger.NotifyProactiveResetEnded(this, "LIVE_RESTART_CANCELLED");
+
         isExternalResetActive = false;
         isResetting = false;
         status = "IDLE";
@@ -647,6 +674,7 @@ public class RedirectedUnit
         if (result == "USER_RESET_DONE")
         {
             hasCachedUserResetDirection = false;
+            ProactiveResetPairOutcomeLogger.NotifyProactiveResetEnded(this, "COMPLETED");
         }
 
         return result;

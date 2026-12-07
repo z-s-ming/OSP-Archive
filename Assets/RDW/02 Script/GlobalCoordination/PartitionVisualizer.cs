@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Rendering;
 using csDelaunay;
 #if UNITY_EDITOR
 using UnityEditor;
@@ -12,22 +13,46 @@ namespace _GCM
         private const float GizmoHeight = 0.02f;
         private const float OutlineHeightOffset = 0.005f;
         private const float FillAlpha = 0.24f;
+        private const float RuntimeFillHeight = 0.025f;
+        private const float RuntimeFillAlpha = 0.20f;
+        private const float RuntimeOutlineAlpha = 0.95f;
+        private const float RuntimeOutlineWidth = 0.035f;
 
         private readonly int _totalUserCount;
         private readonly GameObject _voronoiVertexPrefab;
         private readonly GameObject _seedPointPrefab;
         private readonly GameObject _centerPointerPrefab;
+        private readonly List<Material> _partitionedSpaceMaterials;
+        private readonly bool _enableRuntimePartitionOverlay;
 
         private readonly List<GameObject> _voronoiVertexMarkers = new List<GameObject>();
         private readonly List<GameObject> _seedPointVisuals = new List<GameObject>();
         private readonly List<GameObject> _centerPointers = new List<GameObject>();
+        private readonly List<PartitionAreaView> _partitionAreaViews = new List<PartitionAreaView>();
 
-        public PartitionVisualizer(int totalUserCount, GameObject voronoiVertexPrefab, GameObject seedPointPrefab, GameObject centerPointerPrefab)
+        private sealed class PartitionAreaView
+        {
+            public GameObject GameObject;
+            public Mesh Mesh;
+            public MeshFilter MeshFilter;
+            public MeshRenderer MeshRenderer;
+            public LineRenderer Outline;
+        }
+
+        public PartitionVisualizer(
+            int totalUserCount,
+            GameObject voronoiVertexPrefab,
+            GameObject seedPointPrefab,
+            GameObject centerPointerPrefab,
+            List<Material> partitionedSpaceMaterials,
+            bool enableRuntimePartitionOverlay)
         {
             _totalUserCount = totalUserCount;
             _voronoiVertexPrefab = voronoiVertexPrefab;
             _seedPointPrefab = seedPointPrefab;
             _centerPointerPrefab = centerPointerPrefab;
+            _partitionedSpaceMaterials = partitionedSpaceMaterials;
+            _enableRuntimePartitionOverlay = enableRuntimePartitionOverlay;
         }
 
         public void InitializePools()
@@ -52,6 +77,9 @@ namespace _GCM
                 centerPointer.SetActive(false);
                 _centerPointers.Add(centerPointer);
             }
+
+            if (_enableRuntimePartitionOverlay)
+                InitializePartitionAreaViews();
         }
 
         public void UpdatePartitionVisuals(PartitionResult partitionResult)
@@ -62,6 +90,133 @@ namespace _GCM
             UpdateSeedPointVisuals(partitionResult.SeedPoints);
             UpdateVoronoiVertexVisuals(partitionResult.EdgeVertices);
             UpdateCenterPointerVisuals(partitionResult.Centroids);
+            UpdatePartitionAreaVisuals(partitionResult.RegionVertices);
+        }
+
+        private void InitializePartitionAreaViews()
+        {
+            for (int i = 0; i < _totalUserCount; i++)
+            {
+                GameObject areaObject = new GameObject("Runtime partition user " + i);
+                areaObject.transform.position = Vector3.zero;
+
+                Mesh mesh = new Mesh
+                {
+                    name = "Runtime partition mesh " + i
+                };
+
+                MeshFilter meshFilter = areaObject.AddComponent<MeshFilter>();
+                meshFilter.sharedMesh = mesh;
+
+                MeshRenderer meshRenderer = areaObject.AddComponent<MeshRenderer>();
+                meshRenderer.sharedMaterial = CreatePartitionMaterial(i, RuntimeFillAlpha);
+                meshRenderer.shadowCastingMode = ShadowCastingMode.Off;
+                meshRenderer.receiveShadows = false;
+                meshRenderer.lightProbeUsage = LightProbeUsage.Off;
+                meshRenderer.reflectionProbeUsage = ReflectionProbeUsage.Off;
+                meshRenderer.sortingOrder = 10;
+
+                LineRenderer outline = areaObject.AddComponent<LineRenderer>();
+                outline.useWorldSpace = true;
+                outline.loop = true;
+                outline.widthMultiplier = RuntimeOutlineWidth;
+                outline.startWidth = RuntimeOutlineWidth;
+                outline.endWidth = RuntimeOutlineWidth;
+                outline.sharedMaterial = CreatePartitionMaterial(i, RuntimeOutlineAlpha);
+                outline.sortingOrder = 11;
+
+                areaObject.SetActive(false);
+                _partitionAreaViews.Add(new PartitionAreaView
+                {
+                    GameObject = areaObject,
+                    Mesh = mesh,
+                    MeshFilter = meshFilter,
+                    MeshRenderer = meshRenderer,
+                    Outline = outline
+                });
+            }
+        }
+
+        private void UpdatePartitionAreaVisuals(Dictionary<int, List<Vector2>> regionVerticesByUser)
+        {
+            if (!_enableRuntimePartitionOverlay)
+                return;
+
+            for (int i = 0; i < _partitionAreaViews.Count; i++)
+            {
+                PartitionAreaView view = _partitionAreaViews[i];
+                if (regionVerticesByUser == null ||
+                    !regionVerticesByUser.TryGetValue(i, out List<Vector2> vertices2D) ||
+                    vertices2D == null ||
+                    vertices2D.Count < 3)
+                {
+                    view.GameObject.SetActive(false);
+                    continue;
+                }
+
+                int vertexCount = vertices2D.Count;
+                Vector3[] vertices = new Vector3[vertexCount];
+                Vector3[] outlineVertices = new Vector3[vertexCount];
+                for (int vertexIndex = 0; vertexIndex < vertexCount; vertexIndex++)
+                {
+                    Vector2 vertex = vertices2D[vertexIndex];
+                    Vector3 worldVertex = new Vector3(vertex.x, RuntimeFillHeight, vertex.y);
+                    vertices[vertexIndex] = worldVertex;
+                    outlineVertices[vertexIndex] = worldVertex + Vector3.up * 0.002f;
+                }
+
+                int[] triangles = new int[(vertexCount - 2) * 3];
+                for (int triangleIndex = 0; triangleIndex < vertexCount - 2; triangleIndex++)
+                {
+                    int triangleOffset = triangleIndex * 3;
+                    triangles[triangleOffset] = 0;
+                    triangles[triangleOffset + 1] = triangleIndex + 1;
+                    triangles[triangleOffset + 2] = triangleIndex + 2;
+                }
+
+                view.Mesh.Clear();
+                view.Mesh.vertices = vertices;
+                view.Mesh.triangles = triangles;
+                view.Mesh.RecalculateBounds();
+
+                view.Outline.positionCount = vertexCount;
+                for (int vertexIndex = 0; vertexIndex < vertexCount; vertexIndex++)
+                    view.Outline.SetPosition(vertexIndex, outlineVertices[vertexIndex]);
+
+                view.GameObject.SetActive(true);
+            }
+        }
+
+        private Material CreatePartitionMaterial(int userIndex, float alpha)
+        {
+            Shader shader = Shader.Find("Unlit/Transparent");
+            if (shader == null)
+                shader = Shader.Find("Sprites/Default");
+            if (shader == null)
+                shader = Shader.Find("Standard");
+
+            Material material = new Material(shader)
+            {
+                name = "Runtime partition material " + userIndex
+            };
+            Color color = ResolvePartitionColor(userIndex, _partitionedSpaceMaterials);
+            color.a = alpha;
+            material.color = color;
+            material.SetInt("_Cull", (int)CullMode.Off);
+            material.renderQueue = 3000;
+
+            if (shader.name == "Standard")
+            {
+                material.SetFloat("_Mode", 3f);
+                material.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
+                material.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
+                material.SetInt("_ZWrite", 0);
+                material.DisableKeyword("_ALPHATEST_ON");
+                material.EnableKeyword("_ALPHABLEND_ON");
+                material.DisableKeyword("_ALPHAPREMULTIPLY_ON");
+            }
+
+            return material;
         }
 
         public Vector3 GetCenterPointerPosition(int index)
@@ -82,6 +237,20 @@ namespace _GCM
 
         public void Dispose()
         {
+            for (int i = 0; i < _partitionAreaViews.Count; i++)
+            {
+                PartitionAreaView view = _partitionAreaViews[i];
+                if (view.MeshRenderer != null && view.MeshRenderer.sharedMaterial != null)
+                    Object.Destroy(view.MeshRenderer.sharedMaterial);
+                if (view.Outline != null && view.Outline.sharedMaterial != null)
+                    Object.Destroy(view.Outline.sharedMaterial);
+                if (view.Mesh != null)
+                    Object.Destroy(view.Mesh);
+                if (view.GameObject != null)
+                    Object.Destroy(view.GameObject);
+            }
+            _partitionAreaViews.Clear();
+
             DestroyAll(_centerPointers);
             DestroyAll(_seedPointVisuals);
             DestroyAll(_voronoiVertexMarkers);

@@ -19,7 +19,8 @@ public enum ProactiveUserResetUserSelectionMode
 {
     Arbitration = 0,
     None = 1,
-    ScoredArbitration = 2
+    ScoredArbitration = 2,
+    Random = 3
 }
 
 [System.Serializable]
@@ -44,11 +45,17 @@ public class ProactiveUserResetSettings
     [Tooltip("Master switch for proactive user reset strategy.")]
     public bool enableStrategy = true;
 
+    [Tooltip("Run the proactive decision pipeline but suppress reset execution. Use for baseline shadow-trigger analysis.")]
+    public bool shadowMode = false;
+
     [Tooltip("Judge used to trigger proactive user reset.")]
     public ProactiveUserResetJudgeMode judgeMode = ProactiveUserResetJudgeMode.Recoverability;
 
-    [Tooltip("Strategy used to select which user performs proactive reset.")]
+    [Tooltip("Strategy used to select which user performs proactive reset. Random samples either triggered-pair user uniformly and does not evaluate an arbitration score.")]
     public ProactiveUserResetUserSelectionMode userSelectionMode = ProactiveUserResetUserSelectionMode.Arbitration;
+
+    [Tooltip("Independent selector seed used only by Random user selection. Combine this with each matched trajectory seed; vary it for repeated Random-selector runs.")]
+    public int randomSelectionSeed = 0;
 
     [Tooltip("Direction policy used after proactive user reset arbitration selects a user.")]
     public ProactiveResetDirectionMode resetDirectionMode = ProactiveResetDirectionMode.DefaultDirection;
@@ -178,6 +185,19 @@ public class ProactiveUserResetSettings
 
     [Tooltip("OpposingFlow trigger maximum pair distance considered for local dynamic-obstacle risk.")]
     [Min(0.1f)] public float opposingFlowMaxDistanceMeters = 4.0f;
+
+    [Header("Runtime Benchmark")]
+    [Tooltip("Measure ProactiveResetPipeline.Evaluate runtime without changing proactive reset decisions. Disabled by default.")]
+    public bool enableRuntimeBenchmark = false;
+
+    [Tooltip("Number of eligible proactive frames to execute before runtime samples are collected.")]
+    [Min(0)] public int runtimeBenchmarkWarmupFrames = 500;
+
+    [Tooltip("Fixed number of proactive frames included in the runtime benchmark.")]
+    [Min(1)] public int runtimeBenchmarkSampleFrames = 10000;
+
+    [Tooltip("Write individual frame samples in addition to the summary row.")]
+    public bool exportRuntimeBenchmarkSamples = true;
 }
 
 [System.Serializable]

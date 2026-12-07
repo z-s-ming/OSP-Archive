@@ -173,6 +173,16 @@ public static class ProactiveUserResetArbitrationService
         return Vector2.up;
     }
 
+    public static bool TryResolveResetDirection(
+        RedirectedUnit selectedUnit,
+        RedirectedUnit otherUnit,
+        ProactiveResetDirectionMode directionMode,
+        out Vector2 resetDirection)
+    {
+        resetDirection = ResolveResetDirection(selectedUnit, otherUnit, directionMode);
+        return resetDirection.sqrMagnitude > EPSILON;
+    }
+
     private static Vector2 ResolveResetDirection(
         RedirectedUnit selectedUnit,
         RedirectedUnit otherUnit,

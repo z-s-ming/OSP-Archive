@@ -7,6 +7,7 @@ public class ProactiveResetPipeline
     private readonly ProactiveResetPairFilter pairFilter;
     private readonly IProactiveResetCooldownPolicy cooldownPolicy;
     private readonly Dictionary<long, float> activeTriggerUntilTimeByPair = new Dictionary<long, float>();
+    private System.Random randomSelectionGenerator = new System.Random(0);
 
     public ProactiveResetPipeline(IProactiveResetCooldownPolicy cooldownPolicy)
     {
@@ -25,7 +26,9 @@ public class ProactiveResetPipeline
         IProactiveResetTriggerDetector triggerDetector =
             ProactiveResetTriggerDetectorFactory.Create(context.Settings.judgeMode);
         IProactiveResetCandidateSelector candidateSelector =
-            ProactiveResetCandidateSelectorFactory.Create(context.Settings.userSelectionMode);
+            ProactiveResetCandidateSelectorFactory.Create(
+                context.Settings.userSelectionMode,
+                randomSelectionGenerator);
         IProactiveResetSafetyPolicy safetyPolicy =
             ProactiveResetSafetyPolicyFactory.Create(context.Settings);
 
@@ -225,6 +228,15 @@ public class ProactiveResetPipeline
         activeTriggerUntilTimeByPair.Clear();
     }
 
+    /// <summary>
+    /// Resets only the Random-selector stream. It never consumes UnityEngine.Random,
+    /// so selector sampling cannot perturb matched trajectory initialization or motion.
+    /// </summary>
+    public void ResetRandomSelectionState(int episodeSeed, int randomSelectionSeed)
+    {
+        randomSelectionGenerator = new System.Random(CombineRandomSeeds(episodeSeed, randomSelectionSeed));
+    }
+
     private void RegisterTriggerSession(ProactiveResetPairContext pairContext, float currentTimeSeconds)
     {
         long pairKey = BuildPairKey(pairContext.UnitAId, pairContext.UnitBId);
@@ -270,6 +282,15 @@ public class ProactiveResetPipeline
         int minId = unitAId < unitBId ? unitAId : unitBId;
         int maxId = unitAId < unitBId ? unitBId : unitAId;
         return ((long)(uint)minId << 32) | (uint)maxId;
+    }
+
+    private static int CombineRandomSeeds(int episodeSeed, int randomSelectionSeed)
+    {
+        unchecked
+        {
+            int normalizedEpisodeSeed = episodeSeed == int.MinValue ? 0 : episodeSeed;
+            return (normalizedEpisodeSeed * 486187739) ^ (randomSelectionSeed * 16777619) ^ 0x51ED270B;
+        }
     }
 
     private static bool IsValidContext(ProactiveResetFrameContext context)

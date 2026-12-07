@@ -3,54 +3,7 @@ using UnityEngine;
 
 namespace _GCM
 {
-    [System.Serializable]
-    public struct PredictionSequenceStep
-    {
-        public int UserId;
-        public float Horizon;
-        public Vector3 PredictedPosition;
-        public float UncertaintyRadius;
-    }
-
-    public class PredictionUncertaintyModel
-    {
-        private readonly Dictionary<float, float> _radiusByHorizon = new Dictionary<float, float>();
-
-        public void SetRadius(float horizon, float radius)
-        {
-            _radiusByHorizon[horizon] = radius;
-        }
-
-        public float GetRadius(float horizon)
-        {
-            if (_radiusByHorizon.TryGetValue(horizon, out float radius))
-                return radius;
-
-            return ResolveDefaultRadius(horizon);
-        }
-
-        private float ResolveDefaultRadius(float horizon)
-        {
-            if (horizon <= 0.3f) return 0.3f;
-            if (horizon <= 0.5f) return 0.5f;
-            if (horizon <= 1.0f) return 1.0f;
-            if (horizon <= 1.5f) return 1.5f;
-
-            // Keep uncertainty monotonic with horizon and cap for stability.
-            return Mathf.Min(2.0f, 1.5f + (horizon - 1.5f) * 0.25f);
-        }
-    }
-
-    public interface IPredictionSequenceProvider
-    {
-        IReadOnlyList<PredictionSequenceStep> GetPredictionSequence(
-            int userId,
-            Vector3 currentPosition,
-            IReadOnlyList<float> horizons,
-            PredictionUncertaintyModel uncertaintyModel);
-    }
-
-    public class VelocityPredictor : IPredictionSequenceProvider
+    public class VelocityPredictor
     {
         private readonly int _totalUserCount;
 
@@ -99,66 +52,6 @@ namespace _GCM
         public IReadOnlyList<Vector3> GetOffsets()
         {
             return _userCurrentOffset;
-        }
-
-        public IReadOnlyList<PredictionSequenceStep> GetPredictionSequence(
-            int userId,
-            Vector3 currentPosition,
-            IReadOnlyList<float> horizons)
-        {
-            return GetPredictionSequence(userId, currentPosition, horizons, null);
-        }
-
-        public IReadOnlyList<PredictionSequenceStep> GetPredictionSequence(
-            int userId,
-            Vector3 currentPosition,
-            IReadOnlyList<float> horizons,
-            PredictionUncertaintyModel uncertaintyModel)
-        {
-            List<PredictionSequenceStep> sequence = new List<PredictionSequenceStep>();
-            PredictionUncertaintyModel model = uncertaintyModel ?? new PredictionUncertaintyModel();
-
-            if (userId < 0 || userId >= _totalUserCount || horizons == null)
-                return sequence;
-
-            Vector3 predictedVelocity = _userSmoothV2[userId];
-            predictedVelocity.y = 0f;
-
-            float currentHeight = currentPosition.y;
-
-            for (int i = 0; i < horizons.Count; i++)
-            {
-                float horizon = horizons[i];
-                if (horizon <= 0f)
-                    continue;
-
-                Vector3 predictedPosition = currentPosition + predictedVelocity * horizon;
-                predictedPosition.y = currentHeight;
-
-                sequence.Add(new PredictionSequenceStep
-                {
-                    UserId = userId,
-                    Horizon = horizon,
-                    PredictedPosition = predictedPosition,
-                    UncertaintyRadius = model.GetRadius(horizon)
-                });
-            }
-
-            return sequence;
-        }
-
-        public Vector3 GetLinearPredictedPosition(int userId, Vector3 currentPosition, float horizonSeconds)
-        {
-            if (userId < 0 || userId >= _totalUserCount)
-                return currentPosition;
-
-            Vector3 predictedVelocity = _userSmoothV2[userId];
-            predictedVelocity.y = 0f;
-
-            Vector3 predictedPosition = currentPosition + predictedVelocity * Mathf.Max(0f, horizonSeconds);
-            predictedPosition.y = currentPosition.y;
-
-            return predictedPosition;
         }
 
         public void ResetWithUsers(IReadOnlyList<GameObject> physicalUsers)
@@ -230,7 +123,7 @@ namespace _GCM
                 }
                 else
                 {
-                    // Keep prediction velocity updated even when offset injection is disabled.
+                    // Keep the smoothed velocity current even when offset injection is disabled.
                     _userIsStopped[i] = false;
                     _userFrozenOffset[i] = Vector3.zero;
                     computedOffset = Vector3.zero;

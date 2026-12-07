@@ -592,7 +592,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: 
   mode: 1
   localUserId: 0
-  expectedUserCount: 2
+  expectedUserCount: 3
   allowCommandLineOverrides: 1
   allowSimulatedFallbackForMissingUsersOnStart: 1
   waitForSimulatedFallbackUntilLiveUserMoves: 1
@@ -1672,10 +1672,26 @@ MonoBehaviour:
       useRandomStartVirtual: 1
       userPrefab: {fileID: 3594628791589679955, guid: 9a6a8fb013cb28f418095cf7cdcb3d2c,
         type: 3}
-      userStartRotation: 0
+      userStartRotation: 90
       realStartRotation: 90
       virtualStartRotation: 0
-      realStartPosition: {x: 2.5, y: 0}
+      realStartPosition: {x: 2.4, y: 1.2}
+      virtualStartPosition: {x: 0, y: 0}
+      translationSpeed: 1
+      rotationSpeed: 90
+    - redirectType: 6
+      resetType: 5
+      episodeType: 7
+      episodeLength: 99999
+      episodeFileName:
+      useRandomStartReal: 0
+      useRandomStartVirtual: 1
+      userPrefab: {fileID: 3594628791589679955, guid: 9a6a8fb013cb28f418095cf7cdcb3d2c,
+        type: 3}
+      userStartRotation: 270
+      realStartRotation: 270
+      virtualStartRotation: 0
+      realStartPosition: {x: -2.4, y: 1.2}
       virtualStartPosition: {x: 0, y: 0}
       translationSpeed: 1
       rotationSpeed: 90
@@ -1688,10 +1704,10 @@ MonoBehaviour:
       useRandomStartVirtual: 1
       userPrefab: {fileID: 3594628791589679955, guid: 9a6a8fb013cb28f418095cf7cdcb3d2c,
         type: 3}
-      userStartRotation: 0
-      realStartRotation: -90
+      userStartRotation: 270
+      realStartRotation: 270
       virtualStartRotation: 0
-      realStartPosition: {x: -2.5, y: 0}
+      realStartPosition: {x: -2.4, y: -1.2}
       virtualStartPosition: {x: 0, y: 0}
       translationSpeed: 1
       rotationSpeed: 90
@@ -1699,7 +1715,7 @@ MonoBehaviour:
     experimentProfile: 0
     useLiveVRPhysicalUserInput: 0
     proactiveUserReset:
-      enableStrategy: 1
+      enableStrategy: 0
       judgeMode: 0
       userSelectionMode: 0
       resetDirectionMode: 0
@@ -1825,7 +1841,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: f2dea9268e3f6ce41a56d0f1f4d5d064, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
-  totalUserCount: 2
+  totalUserCount: 3
   userRadius: 0.5
   shutterWidth: 0.5
   SimulationCount_max: 1
@@ -1834,7 +1850,7 @@ MonoBehaviour:
   bUseCompareExperiment: 0
   bExportEpisodeInitialState: 1
   bExportInitialStateOnlyFromSeedReplay: 0
-  bEnable_InitPhyUserPosUni: 1
+  bEnable_InitPhyUserPosUni: 0
   moduleConfig:
     Velocity:
       UseVelocityOffset: 0
